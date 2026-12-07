@@ -51,13 +51,15 @@ roete-oorsig/
 │   └── diagram.py          # SVG vertical-line diagram builder
 ├── tests/
 │   ├── test_histories.py   # unittest, fixture data only (python -m unittest)
-│   └── test_riviere.py     # bridge gaps, stream gaps, stream tier
+│   ├── test_riviere.py     # bridge gaps, stream gaps, stream tier
+│   └── test_blaaier_hulp.py # browser help (§2a), network mocked
 ├── templates/
 │   ├── base.html           # Base layout with print CSS
 │   ├── index.html          # Input form (vertrek + bestemming)
 │   └── kaart.html          # The rendered A4 diagram page
 └── static/
-    └── style.css           # Screen styles + @media print overrides
+    ├── style.css           # Screen styles + @media print overrides
+    └── blaaier_hulp.js     # Browser-side Nominatim calls when the server is refused (§2a)
 ```
 
 ---
@@ -109,9 +111,37 @@ Load env vars in `config.py` using `python-dotenv`.
   returned are in Afrikaans where the API supports it.
 - Return `(lat, lon)` for each place.
 
+#### 2a. Browser help (when Nominatim refuses the server)
+Nominatim refuses Render's free tier: its outgoing IP addresses are shared with many
+other apps, and Nominatim blocks (403) or throttles (429) them.  Seen 2026-12-07: every
+uncached place failed on Render while the same query worked from a home browser.  So:
+- `geocoding._nominatim` records every answer: 403 / 509 / no connection → **blocked**
+  for `GEBLOKKEER_S` (10 min; the server then skips its own Nominatim calls), 429 →
+  **throttled** for `GESMOOR_S` (5 min; the server keeps trying), success → reachable.
+  `nominatim_hulp_nodig()` probes `/status` once when nothing is known yet.
+- While blocked or throttled, the **visitor's browser** does the lookups on its own
+  connection (`static/blaaier_hulp.js`, at least 1.1 s apart, the last call's time
+  kept in `sessionStorage` across pages):
+  - **Form** (`index.html`): before submitting, POST `/api/hulp/plekke` → the uncached
+    names to look up, plus `SOEK_PARAMS` (the server's exact query); the answers go in
+    the hidden fields `vertrekpunt_koord` / `via_koord` / `bestemming_koord`.
+    `geocodeer(plek, blaaier_koord)` order: cache → browser coordinates → own lookup.
+  - **Stage 3** (`kaart.html`): GET `/api/hulp/<job_id>/steekproewe` → one point per
+    uncached reverse cell (`steekproefpunte` in `overpass.py`); the browser
+    reverse-geocodes them 1.5 s apart and POSTs `{"adresse": {cell: address}}` to the
+    stage, which runs inside `geocoding.blaaier_adresse(...)`.
+- **Browser answers are never cached** (anyone can send them, and the cache is shared);
+  coordinates must lie inside `SOEK_GEBIED`, addresses pass `skoon_adresse()`.
+- While Nominatim answers the server (always, locally) both `/api/hulp/*` endpoints
+  return nothing to do, and everything works and caches exactly as before.
+- `geocodeer_naby` (refining stage-3 sample towns) has no browser help: while blocked
+  those candidates are simply dropped.
+
 ### 3. Route Fetching (`services/routing.py`)
 - Use the **ORS Directions API** (driving-car profile).
-  - Endpoint: `https://api.openrouteservice.org/v2/directions/driving-car`
+  - Endpoint: `https://api.heigit.org/openrouteservice/v2/directions/driving-car`
+    (the old `api.openrouteservice.org` was shut off in 2026 and answers 410 "Deprecated
+    HeiGIT API URL"; the same key works on the new one).
   - Request format: GeoJSON (`format=geojson`)
   - Pass `Authorization: <ORS_API_KEY>` header.
 - `haal_roete(vertrek, bestemming, via=None)` sends 2 or 3 coordinates (cached; the
@@ -531,7 +561,10 @@ a **straight vertical line** regardless of the route's actual geographic shape.
 | GET  | `/api/update/<job_id>/dorpe` | Stage 1: Overpass towns → updated SVG (JSON) |
 | GET  | `/api/update/<job_id>/riviere` | Stage 2: Overpass rivers → updated SVG (JSON) |
 | GET  | `/api/update/<job_id>/histories` | Stage 4 (last): historical sites (skipped when switched off) |
-| GET  | `/api/update/<job_id>/munisipaliteite` | Stage 3: Nominatim sampling → zones + borders → final SVG (JSON) |
+| GET / POST | `/api/update/<job_id>/munisipaliteite` | Stage 3: Nominatim sampling → zones + borders → final SVG (JSON); POST carries the browser's reverse answers (§2a) |
+| POST | `/api/hulp/plekke` | §2a: which place names the browser must look up (none while Nominatim answers the server) |
+| GET  | `/api/hulp/<job_id>/steekproewe` | §2a: which stage-3 sample points the browser must reverse-geocode |
+| GET  | `/api/stand` | Deployment check: Nominatim `bereikbaar` / `geblokkeer` / `gesmoor` / `onbekend`, whether `ORS_API_KEY` is set, and the last ORS failure (status + ORS's reason) |
 
 ---
 
@@ -691,9 +724,13 @@ gunicorn>=22.0   # production server on Render
 - The SVG is generated as a Python string in `services/diagram.py` and passed
   to the Jinja2 template via `render_template('kaart.html', svg=svg_string, ...)`.
   Mark it safe in the template with `{{ svg | safe }}`.
-- Keep all ORS and Nominatim HTTP calls inside `services/` — never in `app.py`.
+- Keep all ORS and Nominatim HTTP calls inside `services/` — never in `app.py`.  The one
+  exception is browser help (§2a): the visitor's browser calls Nominatim itself, only
+  when the server says so, through `static/blaaier_hulp.js`.
 - Respect Nominatim's usage policy: max **1 request per second** — enforced centrally
-  by `geocoding._nominatim` (see Caching).  Never call Nominatim around it.
+  by `geocoding._nominatim` (see Caching), and in the browser by
+  `BlaaierHulp.nominatim`.  Never call Nominatim around either.
+- Keep Python code 3.9-compatible: the Mac runs 3.9, Render 3.12.
 - The index page's loading overlay counts down 20 s (stage 0 only) and resets on
   `pageshow` when the page is restored from the back/forward cache.
 - ORS free tier allows 2 000 daily requests and 40 requests/minute — sufficient

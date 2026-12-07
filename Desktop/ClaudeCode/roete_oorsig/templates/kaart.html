@@ -21,6 +21,7 @@
 
 </div>
 
+<script src="{{ url_for('static', filename='blaaier_hulp.js') }}"></script>
 <script>
 (function () {
   const jobId = {{ job_id | tojson }};
@@ -30,7 +31,7 @@
     { url: `/api/update/${jobId}/dorpe`,   teks: "Dorpe en stede word gesoek…" },
     { url: `/api/update/${jobId}/riviere`, teks: "Riviere word geïdentifiseer…" },
     { url: `/api/update/${jobId}/munisipaliteite`,
-      teks: "Munisipaliteite word bepaal… (±60 sekondes)" },
+      teks: "Munisipaliteite word bepaal… (±60 sekondes)", voor: steekproefHulp },
     ...(histories ? [{ url: `/api/update/${jobId}/histories`,
                        teks: "Historiese plekke word gesoek…" }] : []),
   ];
@@ -51,11 +52,48 @@
     wrapper.innerHTML = svg;
   }
 
+  const slaap = ms => new Promise(r => setTimeout(r, ms));
+
+  // Before stage 3: if Nominatim refuses the server (it blocks Render's shared
+  // addresses), this browser does the reverse lookups along the route itself
+  // and the stage is POSTed with the answers.  Returns null when the server
+  // has nothing for it to do (the usual case: it looks up and caches itself).
+  async function steekproefHulp(stadium) {
+    const r = await BlaaierHulp.haal(`/api/hulp/${jobId}/steekproewe`);
+    if (!r.ok) return null;
+    const hulp = await r.json();
+    if (!hulp.punte.length) return null;
+    const adresse = {};
+    for (const [i, punt] of hulp.punte.entries()) {
+      updateBalk(`Munisipaliteite word bepaal… (${i + 1} van ${hulp.punte.length})`, stadium.stap);
+      const url = `${hulp.nominatim}/reverse?` +
+                  new URLSearchParams(Object.assign({}, hulp.params, {lat: punt.lat, lon: punt.lon}));
+      try {
+        // 1.5 s apart: within Nominatim's one-a-second limit, with room to spare
+        let a = await BlaaierHulp.nominatim(url, 1500);
+        if (a.status === 429) { await slaap(10000); a = await BlaaierHulp.nominatim(url, 1500); }
+        if (!a.ok) continue;
+        const data = await a.json();
+        if (data.address) adresse[punt.sleutel] = data.address;
+      } catch (e) {
+        console.warn('Omgekeerde soektog misluk:', punt, e);
+      }
+    }
+    return {adresse};
+  }
+
   async function laaiStadiums() {
     for (const stadium of stadiums) {
       updateBalk(stadium.teks, stadium.stap);
       try {
-        const resp = await fetch(stadium.url);
+        let opsies = {};
+        const liggaam = stadium.voor ? await stadium.voor(stadium).catch(() => null) : null;
+        if (liggaam) {
+          opsies = {method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(liggaam)};
+          updateBalk("Munisipaliteite word bepaal…", stadium.stap);
+        }
+        const resp = await fetch(stadium.url, opsies);
         if (resp.ok) {
           const data = await resp.json();
           updateSvg(data.svg);

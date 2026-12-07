@@ -28,6 +28,10 @@
     <input type="hidden" name="vars" value="1">
     <p class="vars-nota">Vars data: gestoorde data word vir hierdie roete geïgnoreer.</p>
     {% endif %}
+    <!-- Filled by the script below only when Nominatim refuses the server (see /api/hulp/plekke) -->
+    <input type="hidden" name="vertrekpunt_koord">
+    <input type="hidden" name="via_koord">
+    <input type="hidden" name="bestemming_koord">
     <button type="submit" class="wys-knoppie" id="wys-knoppie">Wys Roete</button>
   </form>
 </main>
@@ -45,6 +49,7 @@
   </div>
 </div>
 
+<script src="{{ url_for('static', filename='blaaier_hulp.js') }}"></script>
 <script>
 (function () {
   const TOTAAL = 20;
@@ -56,22 +61,26 @@
     [15, "Byna klaar…"],
   ];
 
+  const vorm     = document.getElementById('roete-vorm');
   const oorleg   = document.getElementById('laai-oorleg');
   const getal    = document.getElementById('laai-getal');
   const sirkel   = document.getElementById('laai-sirkel');
   const subteks  = document.getElementById('laai-subteks');
   const knoppie  = document.getElementById('wys-knoppie');
+  const VELDE    = ['vertrekpunt', 'via', 'bestemming'];
 
   sirkel.style.strokeDasharray  = SIRKOMTREK;
   sirkel.style.strokeDashoffset = SIRKOMTREK; // starts empty
 
   let interval = null;
+  let besig = false;
 
   // Browsers restore this page from the back/forward cache with the overlay
   // still showing and the button disabled — reset both when that happens.
   window.addEventListener('pageshow', function (e) {
     if (!e.persisted) return;
     clearInterval(interval);
+    besig = false;
     oorleg.classList.remove('sigbaar');
     knoppie.disabled = false;
     getal.textContent = TOTAAL;
@@ -79,7 +88,45 @@
     subteks.textContent = boodskappe[0][1];
   });
 
-  document.getElementById('roete-vorm').addEventListener('submit', function () {
+  // If Nominatim refuses the server (it blocks Render's shared addresses), this
+  // browser looks the places up itself; the server says which ones, and the
+  // query to send.  The answers go along in the hidden <veld>_koord fields.
+  async function blaaierSoek() {
+    VELDE.forEach(v => { vorm.elements[v + '_koord'].value = ''; });
+    const plekke = VELDE.map(v => vorm.elements[v].value.trim());
+    const antwoord = await BlaaierHulp.haal('/api/hulp/plekke', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({plekke: plekke.filter(Boolean), vars: !!vorm.elements['vars']}),
+    });
+    if (!antwoord.ok) return;
+    const hulp = await antwoord.json();
+    for (const plek of hulp.soek) {
+      const r = await BlaaierHulp.nominatim(`${hulp.nominatim}/search?` +
+          new URLSearchParams(Object.assign({}, hulp.params, {q: plek})), 1100);
+      if (!r.ok) continue;
+      const [eerste] = await r.json();
+      if (!eerste) continue;
+      VELDE.forEach((v, i) => {
+        if (plekke[i] === plek) vorm.elements[v + '_koord'].value = `${eerste.lat},${eerste.lon}`;
+      });
+    }
+  }
+
+  vorm.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    if (besig) return;
+    besig = true;
+    begin();
+    try {
+      await blaaierSoek();
+    } catch (fout) {
+      console.warn('Blaaier-soektog misluk; die bediener probeer self:', fout);
+    }
+    vorm.submit();   // does not fire 'submit' again
+  });
+
+  function begin() {
     oorleg.classList.add('sigbaar');
     knoppie.disabled = true;
 
@@ -106,7 +153,7 @@
         getal.textContent = '…';
       }
     }, 1000);
-  });
+  }
 })();
 </script>
 {% endblock %}

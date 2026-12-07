@@ -1,3 +1,4 @@
+import time
 import logging
 import requests
 from config import ORS_API_KEY
@@ -5,7 +6,16 @@ from services import kas
 
 logger = logging.getLogger(__name__)
 
-ORS_URL = "https://api.openrouteservice.org/v2/directions/driving-car"
+# api.openrouteservice.org was retired in 2026 (410 "Deprecated HeiGIT API URL");
+# the same service and key now live under api.heigit.org/openrouteservice.
+ORS_URL = "https://api.heigit.org/openrouteservice/v2/directions/driving-car"
+
+if not ORS_API_KEY:
+    logger.warning("ORS_API_KEY is nie gestel nie: elke roete wat nie in die kas is nie, sal misluk")
+
+# The latest ORS failure, shown on /api/stand so a broken key or exhausted
+# quota is visible without the host's logs.
+laaste_fout = {}
 
 
 def haal_roete(vertrek_koord, bestemming_koord, via_koord=None):
@@ -51,7 +61,15 @@ def haal_roete(vertrek_koord, bestemming_koord, via_koord=None):
                                           "via_afstand_m": via_afstand_m})
         return koordinate, summary["distance"], summary["duration"], via_afstand_m
     except Exception as e:
-        logger.exception("ORS route fetch failed: %s", e)
+        # ORS explains a refusal in the body ("Daily quota reached", "Access
+        # to this API has been disallowed", …): log it with the status.
+        antwoord = getattr(e, "response", None)
+        status = getattr(antwoord, "status_code", None)
+        rede = (antwoord.text or "")[:300] if antwoord is not None else str(e)[:300]
+        laaste_fout.clear()
+        laaste_fout.update(tyd=time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+                           status=status, rede=rede)
+        logger.exception("ORS route fetch failed: %s — %s", e, rede)
         return None, None, None, None
 
 

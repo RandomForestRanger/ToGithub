@@ -4,20 +4,24 @@ import logging
 import functools
 import click
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
-from services import kas
-from services.geocoding import geocodeer
+from services import kas, routing
+from services.geocoding import (geocodeer, lees_koord, skoon_adresse, blaaier_adresse,
+                                plekke_vir_blaaier, selle_vir_blaaier,
+                                nominatim_hulp_nodig, nominatim_stand,
+                                NOMINATIM_URL, SOEK_PARAMS, OMGEKEERD_PARAMS)
 from services.routing import haal_roete
 from services.overpass import (haal_dorpe, haal_riviere, haal_grense_en_sones,
-                               vul_aan_met_steekproef)
+                               vul_aan_met_steekproef, steekproefpunte)
 from services.histories import haal_histories, kies_histories
 from services.diagram import bou_svg
-from config import SECRET_KEY
+from config import SECRET_KEY, ORS_API_KEY
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
+app.config["MAX_CONTENT_LENGTH"] = 1_000_000   # the browser's Nominatim answers are ~30 KB
 
 # ---------------------------------------------------------------------------
 # Job store — keeps route data between the staged API calls.  Jobs live in the
@@ -135,8 +139,11 @@ def kaart():
 
     with kas.omseil(vars_data):
         koords = {}
-        for plek in filter(None, (vertrekpunt, via, bestemming)):
-            koords[plek] = geocodeer(plek)
+        for veld, plek in (("vertrekpunt", vertrekpunt), ("via", via), ("bestemming", bestemming)):
+            if not plek:
+                continue
+            # <veld>_koord: what the visitor's browser found, if Nominatim refuses this server
+            koords[plek] = geocodeer(plek, lees_koord(request.form.get(f"{veld}_koord", "")))
             if not koords[plek]:
                 flash(f"Kon nie die plek '{plek}' vind nie. Probeer asseblief 'n meer spesifieke naam.")
                 return redirect(url_for("indeks"))
@@ -238,7 +245,7 @@ def api_riviere(job):
                 " (onvolledig — ontbrekende teels weer probeer in stadium 3)" if job["riviere_misluk"] else "")
 
 
-@app.route("/api/update/<job_id>/munisipaliteite")
+@app.route("/api/update/<job_id>/munisipaliteite", methods=["GET", "POST"])
 @_stadium
 def api_munisipaliteite(job):
     """
@@ -246,10 +253,14 @@ def api_munisipaliteite(job):
     instant when cached).  Then retry any Overpass stage that was incomplete —
     outages come in waves of tens of seconds, so after the sampling Overpass
     has usually recovered.
+
+    POSTed by the browser with {"adresse": {cell: address}} when it did the
+    reverse lookups itself (see /api/hulp/<job_id>/steekproewe).
     """
-    grense, sones, dorpe_steekproef = haal_grense_en_sones(
-        job["koordinate"], job["totale_afstand_m"]
-    )
+    with blaaier_adresse(skoon_adresse(_json().get("adresse"))):
+        grense, sones, dorpe_steekproef = haal_grense_en_sones(
+            job["koordinate"], job["totale_afstand_m"]
+        )
     job["grense"] = grense
     job["sones"]  = sones
 
@@ -289,6 +300,53 @@ def api_histories(job):
     logger.info("Histories stadium voltooi: %d van %d kandidate%s", len(job["histories"]),
                 len(job["histories_kandidate"]),
                 " (onvolledig)" if job["histories_misluk"] else "")
+
+
+# ---------------------------------------------------------------------------
+# Browser help  (services/geocoding.py, "Browser help")
+#
+# When Nominatim refuses this server (as it does Render's shared addresses),
+# the visitor's browser asks Nominatim itself and sends the answers along.
+# While Nominatim answers this server, both endpoints return nothing to do.
+# ---------------------------------------------------------------------------
+
+def _json():
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+@app.route("/api/hulp/plekke", methods=["POST"])
+def api_hulp_plekke():
+    """Before the form is sent: which of {"plekke": [...]} the browser should look up, and how."""
+    data = _json()
+    plekke = data.get("plekke") if isinstance(data.get("plekke"), list) else []
+    plekke = [p.strip() for p in plekke if isinstance(p, str) and p.strip()][:3]
+    with kas.omseil(data.get("vars") is True):
+        soek = plekke_vir_blaaier(plekke)
+    return jsonify({"soek": soek, "nominatim": NOMINATIM_URL, "params": SOEK_PARAMS})
+
+
+@app.route("/api/hulp/<job_id>/steekproewe")
+def api_hulp_steekproewe(job_id):
+    """Before stage 3: the reverse lookups the browser should do, as [{sleutel, lat, lon}]."""
+    job = _kry_job(job_id)
+    if not job:
+        return jsonify({"fout": "Taak nie gevind nie"}), 404
+    punte = [(lat, lon) for lat, lon, _ in steekproefpunte(job["koordinate"], job["totale_afstand_m"])]
+    with kas.omseil(job.get("vars", False)):
+        selle = selle_vir_blaaier(punte)
+    return jsonify({"punte": selle, "nominatim": NOMINATIM_URL, "params": OMGEKEERD_PARAMS})
+
+
+@app.route("/api/stand")
+def api_stand():
+    """Can this server reach its data sources?  For checking a deployment without its logs."""
+    nominatim_hulp_nodig()   # finds out, with one cheap call, if nothing is known yet
+    return jsonify({
+        "nominatim": nominatim_stand(),
+        "ors_sleutel_gestel": bool(ORS_API_KEY),
+        "ors_laaste_fout": routing.laaste_fout or None,
+    })
 
 
 

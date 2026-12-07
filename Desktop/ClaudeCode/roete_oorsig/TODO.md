@@ -8,6 +8,12 @@
   hand** — warm up requested routes locally, `flask --app app kas-saad`, push.  Later
   option: move `kas.py` to a free online Postgres (e.g. Neon) so it grows by itself.
 - [ ] Refresh the seed cache at least yearly (`flask --app app kas-saad`).
+- [x] 2026-12-07: on Render every uncached place ("Kon nie die plek … vind nie") and every
+  uncached route failed.  Nominatim refuses Render's shared IP addresses → browser help
+  added (CLAUDE.md §2a).  Routing failed everywhere, locally too: ORS retired
+  `api.openrouteservice.org` (410) → moved to `api.heigit.org/openrouteservice`.
+  `/api/stand` now shows whether the ORS key is set and ORS's last error.
+- [ ] After pushing: open `/api/stand` on Render; try Mosselbaai → Fransmanshoek.
 
 ## Status (2026-10-14, late afternoon)
 

@@ -49,6 +49,16 @@ The repository is `RandomForestRanger/ToGithub`; the app lives in the folder
   git add saad/kas.db.gz && git commit -m "Roete Oorsig: refresh seed cache" && git push
   ```
 
+## Checking the live app
+
+Open `https://roeteoorsig.onrender.com/api/stand`:
+
+| Field | Healthy | Otherwise |
+|---|---|---|
+| `ors_sleutel_gestel` | `true` | Add `ORS_API_KEY` under **Environment** (exactly as in `.env`, no quotes or spaces). |
+| `ors_laaste_fout` | `null` | ORS's own reason, e.g. a wrong key or "Daily quota reached". |
+| `nominatim` | `bereikbaar` | `geblokkeer` / `gesmoor` is expected on the free tier: Nominatim refuses Render's shared addresses, so visitors' browsers do the place lookups instead (CLAUDE.md §2a). Nothing to fix. |
+
 ## Why these settings
 
 - `--workers 1`: one process keeps memory well inside the free 512 MB, and keeps

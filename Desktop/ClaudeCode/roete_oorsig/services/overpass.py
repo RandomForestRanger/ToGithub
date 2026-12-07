@@ -510,21 +510,16 @@ def haal_strome(meetkunde, riviere, totale_km):
     return strome, volledig
 
 
-def haal_grense_en_sones(koordinate, totale_afstand_m, n_steekproef=20):
-    """
-    Single sampling pass that returns all three from one set of Nominatim calls:
-      - Provincial border crossings  → grense
-      - Local municipality zones     → sones
-      - Town fallback list           → dorpe_steekproef
+N_STEEKPROEF = 20
 
-    dorpe_steekproef is used when Overpass is unavailable. It extracts the
-    nearest town/city from the same reverse-geocode response that already
-    provides province and municipality — no extra API calls.
 
-    Returns: (grense, sones, dorpe_steekproef)
+def steekproefpunte(koordinate, totale_afstand_m, n_steekproef=N_STEEKPROEF):
     """
-    # Sample evenly along the polyline's own (haversine) length, then scale
-    # each sample's distance to the ORS total so km figures stay consistent.
+    The points haal_grense_en_sones reverse-geocodes: n_steekproef evenly along
+    the polyline's own (haversine) length, plus the route end, as
+    [(lat, lon, afstand_m)] with each distance scaled to the ORS total so km
+    figures stay consistent.
+    """
     segmente = [haversine(*koordinate[i - 1], *koordinate[i]) for i in range(1, len(koordinate))]
     lyn_totaal = sum(segmente)
     skaal = totale_afstand_m / lyn_totaal if lyn_totaal else 0
@@ -546,12 +541,27 @@ def haal_grense_en_sones(koordinate, totale_afstand_m, n_steekproef=20):
             volgende += interval
         cum += seg
     steekproewe.append((*koordinate[-1], totale_afstand_m))
+    return steekproewe
 
+
+def haal_grense_en_sones(koordinate, totale_afstand_m, n_steekproef=N_STEEKPROEF):
+    """
+    Single sampling pass that returns all three from one set of Nominatim calls:
+      - Provincial border crossings  → grense
+      - Local municipality zones     → sones
+      - Town fallback list           → dorpe_steekproef
+
+    dorpe_steekproef is used when Overpass is unavailable. It extracts the
+    nearest town/city from the same reverse-geocode response that already
+    provides province and municipality — no extra API calls.
+
+    Returns: (grense, sones, dorpe_steekproef)
+    """
     # One Nominatim call per sample — province + municipality + nearest town.
     # Rate limiting (3 s between network calls) lives in geocoding._nominatim;
-    # cached samples return instantly.
+    # cached samples (and samples the browser looked up) return instantly.
     samples = []   # list of dicts (mutable for gap-filling below)
-    for lat, lon, afstand in steekproewe:
+    for lat, lon, afstand in steekproefpunte(koordinate, totale_afstand_m, n_steekproef):
         prov, muni, dorp, tipe = reverse_areas(lat, lon)
         samples.append({"prov": prov, "muni": muni, "dorp": dorp,
                         "tipe": tipe, "afstand": afstand, "lat": lat, "lon": lon})
