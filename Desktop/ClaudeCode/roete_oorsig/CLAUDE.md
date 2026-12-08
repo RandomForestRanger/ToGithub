@@ -113,12 +113,16 @@ Load env vars in `config.py` using `python-dotenv`.
 
 #### 2a. Browser help (when Nominatim refuses the server)
 Nominatim refuses Render's free tier: its outgoing IP addresses are shared with many
-other apps, and Nominatim blocks (403) or throttles (429) them.  Seen 2026-12-07: every
-uncached place failed on Render while the same query worked from a home browser.  So:
-- `geocoding._nominatim` records every answer: 403 / 509 / no connection → **blocked**
-  for `GEBLOKKEER_S` (10 min; the server then skips its own Nominatim calls), 429 →
-  **throttled** for `GESMOOR_S` (5 min; the server keeps trying), success → reachable.
-  `nominatim_hulp_nodig()` probes `/status` once when nothing is known yet.
+other apps.  Seen 2026-12-07: every uncached place failed on Render while the same query
+worked from a home browser; Render's log showed `Expecting value: line 2 column 1`, i.e.
+Nominatim answered **"200 OK" with a web page instead of JSON**.  So:
+- **Only a JSON answer counts as reachable.**  `geocoding._nominatim` records every
+  answer: a non-JSON body, any other 4xx or no connection → **blocked** for
+  `GEBLOKKEER_S` (10 min; the server then skips its own Nominatim calls); 429, 5xx or a
+  timeout → **throttled** for `GESMOOR_S` (5 min; the server keeps trying); JSON →
+  reachable.  The latest failure (status + first 200 characters) is kept in
+  `geocoding.laaste_fout`.  `nominatim_hulp_nodig()` probes `/status` once when
+  nothing is known yet.
 - While blocked or throttled, the **visitor's browser** does the lookups on its own
   connection (`static/blaaier_hulp.js`, at least 1.1 s apart, the last call's time
   kept in `sessionStorage` across pages):
@@ -564,7 +568,7 @@ a **straight vertical line** regardless of the route's actual geographic shape.
 | GET / POST | `/api/update/<job_id>/munisipaliteite` | Stage 3: Nominatim sampling → zones + borders → final SVG (JSON); POST carries the browser's reverse answers (§2a) |
 | POST | `/api/hulp/plekke` | §2a: which place names the browser must look up (none while Nominatim answers the server) |
 | GET  | `/api/hulp/<job_id>/steekproewe` | §2a: which stage-3 sample points the browser must reverse-geocode |
-| GET  | `/api/stand` | Deployment check: Nominatim `bereikbaar` / `geblokkeer` / `gesmoor` / `onbekend`, whether `ORS_API_KEY` is set, and the last ORS failure (status + ORS's reason) |
+| GET  | `/api/stand` | Deployment check: Nominatim `bereikbaar` / `geblokkeer` / `gesmoor` / `onbekend` and its last failure, whether `ORS_API_KEY` is set, and the last ORS failure (status + the start of each answer) |
 
 ---
 

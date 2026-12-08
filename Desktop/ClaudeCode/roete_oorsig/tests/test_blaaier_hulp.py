@@ -4,6 +4,7 @@ the server, the visitor's browser looks places up and the server uses its
 answers, uncached.  Network calls are mocked; the cache is a temporary file.
 """
 import os
+import json
 import tempfile
 import unittest
 from unittest import mock
@@ -13,9 +14,12 @@ import requests
 from services import kas, geocoding
 
 
-def _antwoord(status, data=None):
-    resp = mock.Mock(status_code=status)
-    resp.json.return_value = data
+def _antwoord(status, data=None, html=None):
+    resp = mock.Mock(status_code=status, text=html or "")
+    if html is not None:   # a web page where JSON was expected
+        resp.json.side_effect = json.JSONDecodeError("Expecting value", "\n" + html, 1)
+    else:
+        resp.json.return_value = data
     if status >= 400:
         resp.raise_for_status.side_effect = requests.HTTPError(f"{status} Error", response=resp)
     else:
@@ -64,6 +68,25 @@ class ToestandToetse(BasisToets):
         self.assertFalse(geocoding.nominatim_hulp_nodig())
         self.assertEqual(get.call_count, 1)
         self.assertEqual(geocoding.nominatim_stand(), "bereikbaar")
+
+    def test_webblad_met_200_is_geblokkeer(self):
+        # What Render got on 2026-12-07: "200 OK" with a web page instead of JSON
+        self.kry(_antwoord(200, html="<html><title>Access blocked</title></html>"))
+        self.assertTrue(geocoding.nominatim_hulp_nodig())
+        self.assertEqual(geocoding.nominatim_stand(), "geblokkeer")
+        self.assertEqual(geocoding.laaste_fout["status"], 200)
+        self.assertIn("Access blocked", geocoding.laaste_fout["rede"])
+
+    def test_webblad_by_soektog_laat_blaaier_help(self):
+        get = self.kry(_antwoord(200, html="<html>nee</html>"))
+        self.assertIsNone(geocoding.geocodeer("Mosselbaai"))
+        self.assertEqual(get.call_count, 1)   # no second try: refused, not flaky
+        self.assertTrue(geocoding.nominatim_hulp_nodig())
+
+    def test_bedienerfout_help_maar_bediener_probeer_steeds(self):
+        self.kry(_antwoord(502))
+        self.assertTrue(geocoding.nominatim_hulp_nodig())
+        self.assertEqual(geocoding.nominatim_stand(), "gesmoor")
 
     def test_429_help_maar_bediener_probeer_steeds(self):
         self.kry(_antwoord(429))

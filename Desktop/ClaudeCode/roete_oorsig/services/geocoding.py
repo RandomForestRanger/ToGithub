@@ -54,28 +54,41 @@ _laaste_oproep = [0.0]
 # can send them, and the cache is shared by every visitor.
 # ---------------------------------------------------------------------------
 
-GEBLOKKEER_S = 10 * 60   # after a 403 / no connection: server skips its own calls
-GESMOOR_S    = 5 * 60    # after a 429: server keeps trying, but the browser helps
+GEBLOKKEER_S = 10 * 60   # refused (403 etc., a web page instead of JSON, no connection): server skips its own calls
+GESMOOR_S    = 5 * 60    # throttled or struggling (429, 5xx, timeout): server keeps trying, but the browser helps
 
 # None until the first call answers; then the monotonic time until which the
 # state holds (0 = reachable).
 _toestand = {"geblokkeer_tot": None, "gesmoor_tot": None}
 _blaaier_adresse = contextvars.ContextVar("blaaier_adresse", default=None)
 
+# The latest Nominatim failure, shown on /api/stand.
+laaste_fout = {}
 
-def _onthou_uitslag(fout=None):
-    """Record what Nominatim's latest answer to this server says about access."""
+
+def _onthou_uitslag(fout=None, resp=None):
+    """
+    Record what Nominatim's latest answer to this server says about access.
+    Only a JSON answer counts as reachable: on Render, Nominatim answered
+    "200 OK" with a web page instead (2026-12-07), so a status code alone says
+    nothing.
+    """
     nou = time.monotonic()
     if fout is None:
         _toestand["geblokkeer_tot"] = _toestand["gesmoor_tot"] = 0
         return
-    status = getattr(getattr(fout, "response", None), "status_code", None)
-    if status in (403, 509) or isinstance(fout, (requests.ConnectionError, requests.Timeout)):
-        _toestand["geblokkeer_tot"] = nou + GEBLOKKEER_S
-        logger.warning("Nominatim weier hierdie bediener (%s) — die blaaier help vir %d min",
-                       status or type(fout).__name__, GEBLOKKEER_S // 60)
-    elif status == 429:
+    resp = resp if resp is not None else getattr(fout, "response", None)
+    status = getattr(resp, "status_code", None)
+    lyf = " ".join((getattr(resp, "text", "") or "").split())[:200]
+    laaste_fout.clear()
+    laaste_fout.update(tyd=time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()), status=status,
+                       rede=lyf or f"{type(fout).__name__}: {fout}"[:200])
+    if status == 429 or (status or 0) >= 500 or isinstance(fout, requests.Timeout):
         _toestand["gesmoor_tot"] = nou + GESMOOR_S
+    else:
+        _toestand["geblokkeer_tot"] = nou + GEBLOKKEER_S
+        logger.warning("Nominatim weier hierdie bediener (%s: %s): die blaaier help vir %d min",
+                       status or type(fout).__name__, laaste_fout["rede"][:80], GEBLOKKEER_S // 60)
 
 
 def _is_geblokkeer():
@@ -152,8 +165,8 @@ def _nominatim(pad, params, interval_s=SOEK_INTERVAL_S):
     """
     GET a Nominatim endpoint, waiting first so that consecutive *network* calls
     are at least interval_s apart (cache hits never reach here, so they never
-    wait).  Raises for HTTP errors; returns the parsed JSON.  Every answer (or
-    failure to get one) updates the browser-help state.
+    wait).  Raises for HTTP errors and non-JSON answers; returns the parsed
+    JSON.  Every answer (or failure to get one) updates the browser-help state.
     """
     with _nominatim_slot:
         wag = _laaste_oproep[0] + interval_s - time.monotonic()
@@ -169,11 +182,15 @@ def _nominatim(pad, params, interval_s=SOEK_INTERVAL_S):
             _laaste_oproep[0] = time.monotonic()
     try:
         resp.raise_for_status()
+        data = resp.json()
+    except ValueError as e:   # requests' JSONDecodeError is a ValueError too
+        _onthou_uitslag(e, resp)
+        raise
     except requests.HTTPError as e:
-        _onthou_uitslag(e)
+        _onthou_uitslag(e, resp)
         raise
     _onthou_uitslag()
-    return resp.json()
+    return data
 
 AFRIKAANS_KORREKSIES = {
     "Cape Town": "Kaapstad",

@@ -4,7 +4,7 @@ import logging
 import functools
 import click
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
-from services import kas, routing
+from services import kas, routing, geocoding
 from services.geocoding import (geocodeer, lees_koord, skoon_adresse, blaaier_adresse,
                                 plekke_vir_blaaier, selle_vir_blaaier,
                                 nominatim_hulp_nodig, nominatim_stand,
@@ -344,6 +344,7 @@ def api_stand():
     nominatim_hulp_nodig()   # finds out, with one cheap call, if nothing is known yet
     return jsonify({
         "nominatim": nominatim_stand(),
+        "nominatim_laaste_fout": geocoding.laaste_fout or None,
         "ors_sleutel_gestel": bool(ORS_API_KEY),
         "ors_laaste_fout": routing.laaste_fout or None,
     })
